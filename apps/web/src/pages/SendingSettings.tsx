@@ -23,6 +23,7 @@ export function SendingTab({ isAdmin }: { isAdmin: boolean }) {
       {!isAdmin && <p className="mb-4 text-sm text-slate-500">Only workspace admins can change these settings.</p>}
       <EmailSection s={data} disabled={!isAdmin} />
       <WhatsAppSection s={data} disabled={!isAdmin} />
+      <SmsSection s={data} disabled={!isAdmin} />
       <SuppressionSection isAdmin={isAdmin} />
     </>
   );
@@ -87,6 +88,49 @@ function WhatsAppSection({ s, disabled }: { s: SendingSettings; disabled: boolea
           {save.error && <span className="text-sm text-rose-600">{(save.error as Error).message}</span>}
         </div>
       )}
+    </Section>
+  );
+}
+
+/** This workspace's own BulkSMSBD account: SMS campaigns are sent and paid through it (plus 1 BizMap credit per recipient). */
+function SmsSection({ s, disabled }: { s: SendingSettings; disabled: boolean }) {
+  const qc = useQueryClient();
+  const sms = s.sms;
+  const [f, setF] = useState({ api_key: '', sender_id: sms.sender_id ?? '', opt_out: sms.opt_out ?? '' });
+  useEffect(() => setF((prev) => ({ ...prev, sender_id: sms.sender_id ?? '', opt_out: sms.opt_out ?? '' })), [sms.sender_id, sms.opt_out]);
+  const [phone, setPhone] = useState('');
+  const save = useMutation({ mutationFn: () => out.connectSms({ ...f, api_key: f.api_key.trim() || undefined }), onSuccess: () => { setF({ ...f, api_key: '' }); qc.invalidateQueries({ queryKey: ['sending'] }); qc.invalidateQueries({ queryKey: ['campaign-meta'] }); } });
+  const balance = useMutation({ mutationFn: out.smsBalance });
+  const test = useMutation({ mutationFn: () => out.smsSettingsTest(phone) });
+  const disconnect = useMutation({ mutationFn: out.disconnectSms, onSuccess: () => { qc.invalidateQueries({ queryKey: ['sending'] }); qc.invalidateQueries({ queryKey: ['campaign-meta'] }); } });
+  const err = (save.error ?? balance.error ?? test.error ?? disconnect.error) as Error | null;
+  return (
+    <Section title="SMS (BulkSMSBD)" badge={<Badge tone={sms.mode === 'live' ? 'green' : 'amber'}>{sms.mode === 'live' ? 'connected' : sms.mode === 'test' ? 'test mode' : 'not connected'}</Badge>}
+      desc={<>Connect your own <b>bulksmsbd.net</b> account. SMS go out from your sender ID and are paid from your BulkSMSBD balance. The API key is stored encrypted, is only used for this workspace and is never shown again.</>}>
+      <fieldset disabled={disabled} className="grid gap-4 sm:grid-cols-2">
+        <Field label="API key" hint={sms.has_key ? 'A key is saved. Leave empty to keep it.' : 'BulkSMSBD panel → API / Developer → API key.'}><input type="password" value={f.api_key} onChange={(e) => setF({ ...f, api_key: e.target.value })} autoComplete="off" className={input} /></Field>
+        <Field label="Sender ID" hint="Your approved masking name, or the non-masking number from your panel."><input value={f.sender_id} onChange={(e) => setF({ ...f, sender_id: e.target.value })} maxLength={20} placeholder="e.g. 8809617XXXXXX" className={input} /></Field>
+        <div className="sm:col-span-2"><Field label="Opt-out line" hint={`Added to the end of every campaign SMS (it counts toward the SMS length). BulkSMSBD does not pass replies back, so say how to stop, e.g. a number to call. ${f.opt_out.length}/160`}>
+          <input value={f.opt_out} onChange={(e) => setF({ ...f, opt_out: e.target.value })} maxLength={160} placeholder="SMS bondho korte call korun: 01XXXXXXXXX" className={input} /></Field></div>
+      </fieldset>
+      {!disabled && (
+        <div className="mt-4 flex flex-wrap items-center gap-3">
+          <Button variant="primary" onClick={() => save.mutate()} disabled={save.isPending || !f.sender_id.trim() || !f.opt_out.trim()}>{save.isPending && <Spinner className="size-3.5 border-white/40 border-t-white" />}{sms.has_key || f.api_key.trim() ? 'Save & check with BulkSMSBD' : 'Save'}</Button>
+          {sms.mode === 'live' && <Button variant="ghost" onClick={() => balance.mutate()} disabled={balance.isPending}>Check balance</Button>}
+          {sms.mode === 'live' && <Button variant="ghost" onClick={() => confirmAction('SMS campaigns pause until you connect again.', () => disconnect.mutateAsync(), { title: 'Disconnect SMS?', confirmLabel: 'Disconnect', success: 'SMS disconnected' })}>Disconnect</Button>}
+          {save.isSuccess && <span className="text-sm text-emerald-600">{save.data.balance === null ? 'Saved. Add the API key to start sending.' : `Saved. BulkSMSBD balance: ৳${save.data.balance.toLocaleString()}`}</span>}
+          {balance.data && balance.data.balance !== null && <span className="text-sm text-slate-600 dark:text-slate-300">Balance: ৳{balance.data.balance.toLocaleString()}</span>}
+        </div>
+      )}
+      {!disabled && sms.mode !== 'disabled' && (
+        <form className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800" onSubmit={(e) => { e.preventDefault(); test.mutate(); }}>
+          <span className="text-sm text-slate-500">Send a test SMS to check the sender ID:</span>
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="017XXXXXXXX" inputMode="tel" className={cx(input, 'w-44')} />
+          <Button size="sm" type="submit" disabled={!phone.trim() || test.isPending}>{test.isPending && <Spinner className="size-3.5" />}Send test</Button>
+          {test.data && <span className="text-sm text-emerald-600">{test.data.mode === 'test' ? 'Test mode: nothing was sent.' : `Accepted by BulkSMSBD for ${test.data.to}.`}</span>}
+        </form>
+      )}
+      {err && <p className="mt-3 text-sm text-rose-600">{err.message}</p>}
     </Section>
   );
 }

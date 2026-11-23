@@ -21,6 +21,7 @@ import './campaigns.js';
 import './calls.js';
 import './whatsapp.js';
 import './waTemplates.js';
+import './sms.js';
 import { syncPlatformAdmins } from './admin.js';
 import './alerts.js';
 import './contacts.js';

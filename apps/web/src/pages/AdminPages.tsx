@@ -77,6 +77,7 @@ function Overview() {
         <Stat label="Users" value={n(t.users)} sub={`${t.new_users_7d} new in 7 days${t.disabled ? `, ${t.disabled} disabled` : ''}`} />
         <Stat label="Campaigns" value={n(t.campaigns)} sub={t.sending ? `${t.sending} sending now` : undefined} />
         <Stat label="WhatsApp connected" value={n(t.whatsapp_connected)} />
+        <Stat label="SMS connected" value={n(t.sms_connected)} sub="own BulkSMSBD accounts" />
         <Stat label="Credits issued" value={n(t.credits_issued)} />
         <Stat label="Credits used" value={n(t.credits_used)} />
         <Stat label="Revenue (paid)" value={`৳${n(Math.round(t.revenue_bdt))}`} />
@@ -218,6 +219,8 @@ function WorkspaceDetail({ id }: { id: string }) {
   const [purge, setPurge] = useState<PurgeWhat | null>(null);
   const unsuspend = useMutation({ mutationFn: () => admin.unsuspend(id), onSuccess: refresh });
   const disconnect = useMutation({ mutationFn: () => admin.disconnectWhatsApp(id), onSuccess: refresh });
+  const disconnectSms = useMutation({ mutationFn: () => admin.disconnectSms(id), onSuccess: refresh });
+  const smsOn = !!(w?.settings?.has_sms_key && w.settings.sms_sender_id);
   const setRole = useMutation({ mutationFn: (a: { userId: string; role: Role }) => admin.setRole(id, a.userId, a.role), onSuccess: () => { toast('Role changed'); refresh(); }, onError: (e: Error) => toast(e.message, 'error') });
 
   if (isLoading) return <Page title="Workspace" back="/admin?tab=workspaces"><Spinner /></Page>;
@@ -237,9 +240,11 @@ function WorkspaceDetail({ id }: { id: string }) {
         <Stat label="Campaigns" value={w.campaigns.length} sub="latest 20 shown" />
         <Stat label="WhatsApp" value={w.settings?.has_token && w.settings.wa_phone_number_id ? 'Connected' : 'Not connected'} sub={w.settings?.wa_phone_number_id ? `number ID ${w.settings.wa_phone_number_id}` : undefined} />
       </div>
-      {w.settings?.has_token && w.settings.wa_phone_number_id && (
-        <div className="mb-5"><Button size="sm" onClick={() => confirmAction('The workspace cannot send or receive WhatsApp messages until it connects again. Its campaigns and contacts stay.', () => disconnect.mutateAsync(), { title: 'Disconnect WhatsApp?', confirmLabel: 'Disconnect', danger: true, success: 'WhatsApp disconnected' })}>Disconnect WhatsApp</Button></div>
-      )}
+      <div className="mb-5 flex flex-wrap items-center gap-2">
+        <span className="text-sm text-slate-500">SMS (BulkSMSBD): {smsOn ? <>connected, sender ID <b>{w.settings?.sms_sender_id}</b></> : 'not connected'}</span>
+        {w.settings?.has_token && w.settings.wa_phone_number_id && <Button size="sm" onClick={() => confirmAction('The workspace cannot send or receive WhatsApp messages until it connects again. Its campaigns and contacts stay.', () => disconnect.mutateAsync(), { title: 'Disconnect WhatsApp?', confirmLabel: 'Disconnect', danger: true, success: 'WhatsApp disconnected' })}>Disconnect WhatsApp</Button>}
+        {smsOn && <Button size="sm" onClick={() => confirmAction('Its SMS campaigns pause until the workspace enters its BulkSMSBD key again. Campaigns and contacts stay.', () => disconnectSms.mutateAsync(), { title: 'Disconnect SMS?', confirmLabel: 'Disconnect', danger: true, success: 'SMS disconnected' })}>Disconnect SMS</Button>}
+      </div>
 
       <Section title="Members">
         <Table head={['Name', 'Email', 'Role', 'Last sign-in']} empty={!w.members.length}>

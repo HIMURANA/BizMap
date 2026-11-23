@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { SlidersHorizontal, Map as MapIcon, Table2, Columns2, Bookmark, ListPlus, Download, Mail, MessageCircle, PhoneCall, X, Trash2, Bell } from 'lucide-react';
+import { SlidersHorizontal, Map as MapIcon, Table2, Columns2, Bookmark, ListPlus, Download, Mail, MessageCircle, MessageSquareText, PhoneCall, X, Trash2, Bell } from 'lucide-react';
 import { navigate } from '../lib/router';
 import { api, type Meta } from '../lib/api';
 import { useFilters, type MultiKey } from '../lib/filters';
@@ -189,6 +189,7 @@ export function Explore({ meta }: { meta: Meta }) {
               <Button size="sm" onClick={() => openDialog('export', selCount ? undefined : { query: f.matchQuery, count: total })}><Download className="size-3.5" />{t('export')}</Button>
               <Button size="sm" variant="ghost" disabled={outreach.isPending} onClick={() => outreach.mutate('/campaigns/new?channel=email')} title="Email campaign to these businesses"><Mail className="size-3.5" /><span className="hidden sm:inline">Email</span></Button>
               <Button size="sm" variant="ghost" disabled={outreach.isPending} onClick={() => outreach.mutate('/campaigns/new?channel=whatsapp')} title="WhatsApp campaign (opted-in numbers only)"><MessageCircle className="size-3.5" /><span className="hidden sm:inline">WhatsApp</span></Button>
+              <Button size="sm" variant="ghost" disabled={outreach.isPending} onClick={() => outreach.mutate('/campaigns/new?channel=sms')} title="SMS campaign through your BulkSMSBD account"><MessageSquareText className="size-3.5" /><span className="hidden sm:inline">SMS</span></Button>
               <Button size="sm" variant="ghost" disabled={outreach.isPending} onClick={() => outreach.mutate('/calls?new=1')} title="Call queue for these businesses"><PhoneCall className="size-3.5" /><span className="hidden sm:inline">Call queue</span></Button>
             </div>
           </div>

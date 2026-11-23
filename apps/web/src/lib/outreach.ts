@@ -2,7 +2,20 @@
 import { req, send } from './api';
 import type { Contact } from './contacts';
 
-export type CampaignChannel = 'email' | 'whatsapp' | 'voice';
+export type CampaignChannel = 'email' | 'whatsapp' | 'voice' | 'sms';
+export type SmsMode = 'live' | 'test' | 'disabled';
+export interface SmsMeta { mode: SmsMode; opt_out: string | null; max_body: number }
+
+// Same rules as apps/api/sms.ts: GSM text is billed 160/153 characters per SMS part, Unicode (Bangla, emoji) 70/67.
+const GSM_BASIC = new Set('@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà');
+const GSM_EXT = new Set('^{}\\[~]|€');
+export function smsParts(text: string): { unicode: boolean; length: number; parts: number } {
+  const chars = [...text];
+  const unicode = chars.some((c) => !GSM_BASIC.has(c) && !GSM_EXT.has(c));
+  const length = unicode ? chars.reduce((n, c) => n + (c.codePointAt(0)! > 0xffff ? 2 : 1), 0) : chars.reduce((n, c) => n + (GSM_EXT.has(c) ? 2 : 1), 0);
+  const [single, multi] = unicode ? [70, 67] : [160, 153];
+  return { unicode, length, parts: length === 0 ? 0 : length <= single ? 1 : Math.ceil(length / multi) };
+}
 /** Free mailboxes publish strict anti-spoofing rules (DMARC): mail "from" them sent through Brevo/SES/etc. is rejected or lands in spam. */
 const FREE_MAIL = /@(gmail|googlemail|yahoo|ymail|outlook|hotmail|live|msn|icloud|me|aol|proton|protonmail|gmx|yandex|zoho|mail)\.[a-z.]+$/i;
 export const isFreeMailbox = (email: string | null | undefined) => !!email && FREE_MAIL.test(email.trim());
@@ -16,7 +29,7 @@ export interface Campaign {
   contacts_n?: number; audience_contacts?: { [K in keyof Contact]: string | null }[];
   subject: string | null; body: string | null; wa_template: string | null; wa_language: string | null; wa_params: string[] | null; wa_header?: WaHeader | null;
   send_at: string | null; created_at: string; launched_at: string | null; finished_at: string | null;
-  recipients: number; credits: number; created_by_name: string | null; sent?: number;
+  recipients: number; credits: number; created_by_name: string | null; sent?: number; pause_reason?: string | null;
   stats?: Record<string, number>; recipients_sample?: { biz_id: string; address: string; name: string; status: string; reason: string | null; sent_at: string | null }[];
 }
 export interface Preview {
@@ -40,6 +53,7 @@ export interface WaTemplateDraft {
 export interface SendingSettings {
   sender_name: string | null; sender_email: string | null; reply_to: string | null; postal_address: string | null;
   daily_email_cap: number; call_hours_start: number; call_hours_end: number; mail_mode: 'smtp' | 'test' | 'disabled';
+  sms: { mode: SmsMode; sender_id: string | null; opt_out: string | null; has_key: boolean };
   whatsapp: { mode: 'live' | 'test' | 'disabled'; phone_number_id: string | null; waba_id: string | null; verify_token: string | null; webhook_url: string; has_token: boolean; has_app_secret: boolean };
 }
 export interface Suppression { value: string; channel: string; reason: string | null; created_at: string }
@@ -86,6 +100,11 @@ export const out = {
   saveSending: (b: Partial<SendingSettings>) => send('/settings/sending', 'PUT', b),
   connectWhatsapp: (b: { phone_number_id: string; waba_id: string; access_token?: string; app_secret?: string }) => send('/settings/whatsapp', 'PUT', b),
   disconnectWhatsapp: () => send('/settings/whatsapp', 'DELETE', {}),
+  connectSms: (b: { api_key?: string; sender_id: string; opt_out: string }) => send<{ balance: number | null }>('/settings/sms', 'PUT', b),
+  disconnectSms: () => send('/settings/sms', 'DELETE', {}),
+  smsBalance: () => req<{ mode: SmsMode; balance: number | null }>('/settings/sms/balance'),
+  smsSettingsTest: (phone: string) => send<{ to: string; mode: 'live' | 'test' }>('/settings/sms/test', 'POST', { phone }),
+  testSms: (id: string, phone: string) => send<{ to: string; mode: 'live' | 'test' }>(`/campaigns/${id}/test`, 'POST', { phone }),
   suppressions: (q = '') => req<Suppression[]>(`/suppressions?q=${encodeURIComponent(q)}`),
   addSuppressions: (values: string[], channel: string, reason?: string) => send<{ added: number }>('/suppressions', 'POST', { values, channel, reason }),
   removeSuppression: (value: string) => send('/suppressions', 'DELETE', { value }),
@@ -93,7 +112,7 @@ export const out = {
 
   campaigns: () => req<Campaign[]>('/campaigns'),
   campaign: (id: string) => req<Campaign>(`/campaigns/${id}`),
-  campaignMeta: () => req<{ merge_fields: string[]; mail_mode: string; wa_mode: string; can_launch: boolean; voice: VoiceMeta }>('/campaigns/meta/fields'),
+  campaignMeta: () => req<{ merge_fields: string[]; mail_mode: string; wa_mode: string; can_launch: boolean; voice: VoiceMeta; sms: SmsMeta }>('/campaigns/meta/fields'),
   voicePreview: (text: string, voice: string) => send<{ audio: string | null; tts: string }>('/voice/preview', 'POST', { text, voice }),
   voiceClips: () => req<VoiceClip[]>('/voice/clips'),
   uploadClip: (name: string, wav: string) => send<VoiceClip & { audio: string }>('/voice/clips', 'POST', { name, wav }),

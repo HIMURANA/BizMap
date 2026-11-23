@@ -297,7 +297,8 @@ ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS audience_contacts jsonb NOT NULL 
 -- ------------------------------------------------------------------ automated voice calls (voice.ts)
 ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS voice_name text;
 ALTER TABLE campaigns DROP CONSTRAINT IF EXISTS campaigns_channel_check;
-ALTER TABLE campaigns ADD CONSTRAINT campaigns_channel_check CHECK (channel IN ('email', 'whatsapp', 'voice'));
+-- 'sms' (sms.ts) is listed here too: this file runs at every start, so a later re-add without it would fail once SMS campaigns exist
+ALTER TABLE campaigns ADD CONSTRAINT campaigns_channel_check CHECK (channel IN ('email', 'whatsapp', 'voice', 'sms'));
 -- the synthesized audio played on the call (data/voice_audio/<media>.mp3); the spoken text is kept in merge._speech
 ALTER TABLE campaign_recipients ADD COLUMN IF NOT EXISTS media text;
 -- own recordings ("custom voice"): 8 kHz mono WAV made in the browser, stored as data/voice_audio/<id>.wav (id = content hash)
@@ -323,3 +324,12 @@ CREATE TABLE IF NOT EXISTS platform_audit (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS platform_audit_created_idx ON platform_audit (created_at DESC);
+
+-- ------------------------------------------------------------------ SMS campaigns through BulkSMSBD (sms.ts)
+-- each workspace connects its own BulkSMSBD account: API key (AES-256-GCM via secrets.ts, never sent to clients) + approved sender ID
+ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS sms_api_key_enc text;
+ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS sms_sender_id text;
+-- appended to every campaign SMS so recipients know how to stop messages (BulkSMSBD has no inbound STOP handling)
+ALTER TABLE workspace_settings ADD COLUMN IF NOT EXISTS sms_opt_out text;
+-- set when the worker pauses a campaign by itself (e.g. BulkSMSBD balance used up); cleared on resume
+ALTER TABLE campaigns ADD COLUMN IF NOT EXISTS pause_reason text;

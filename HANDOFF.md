@@ -173,6 +173,19 @@ never claim the directory is complete, keep OpenStreetMap + Overture attribution
 - **Tested:** voice e2e 28 checks incl. signed webhooks on a second instance with a fake token (nothing dialled) + browser (editor, listen).
   NOT tested: a real Twilio call, real Azure audio. Test accounts deleted.
 
+## 3j. SMS campaigns through BulkSMSBD (23 Nov 2026)
+- **Per workspace** (user decision): each workspace connects its OWN bulksmsbd.net account in Settings → Sending → SMS (API key +
+  approved sender ID + opt-out line). Key stored AES-256-GCM (`workspace_settings.sms_api_key_enc`), write-only from the browser.
+  Saving checks the key with BulkSMSBD's balance API. Code: `apps/api/sms.ts`; campaign channel `'sms'` in `campaigns.ts`.
+- Audience = BD mobiles (same as WhatsApp), suppression checked at launch + before each send, **1 BizMap credit per recipient**
+  (user decision); BulkSMSBD charges its own balance per SMS part (160/153 GSM, 70/67 Unicode/Bangla; live counter in the editor).
+- Every campaign SMS ends with the workspace's opt-out line (required at launch): BulkSMSBD gives no inbound replies, so STOP can't be detected.
+- No delivery-report API: recipients end at "sent" (= accepted). Account-level errors (1002, 1006, 1007, 1011–1021, 1031, 1032)
+  auto-pause the campaign with `campaigns.pause_reason` instead of failing every number; resume clears it.
+- Without a key (and not production) = TEST mode: recipients marked skipped, nothing sent. Platform admin can disconnect SMS per workspace.
+- **Tested:** API + web typecheck, web build, SMS-part counter cases, real BulkSMSBD reply to a fake key (1011 parsed). NOT tested: full API
+  e2e (local `.env` DB password was rejected), a real send with a real key, browser click-through. BulkSMSBD may need the server IP whitelisted (1032).
+
 ## 3f. Gridded population (1 Nov 2026), fixes the city population gap above
 - Source: **WorldPop R2025A, 2025, 100 m constrained** `bgd_pop_2025_CN_100m_R2025A_v1.tif` (55 MB, CC BY 4.0) from data.worldpop.org,
   stored in `data/population_grid/` (git-ignored). Loaded by `npm run pg:population` (`apps/api/loadPopulationGrid.ts`, needs devDependency `geotiff`)

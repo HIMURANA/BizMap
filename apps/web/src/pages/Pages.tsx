@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ListChecks, Download, Trash2, Pencil, Search, ArrowLeft, FileDown, Mail, BarChart3, Bell, Settings, Inbox, Upload, Users, UserPlus, MessageCircle, PhoneCall } from 'lucide-react';
+import { ListChecks, Download, Trash2, Pencil, Search, ArrowLeft, FileDown, Mail, BarChart3, Bell, Settings, Inbox, Upload, Users, UserPlus, MessageCircle, MessageSquareText, PhoneCall } from 'lucide-react';
 import { api, type Meta } from '../lib/api';
 import { contactsApi, downloadCsv } from '../lib/contacts';
 import { Link, navigate } from '../lib/router';
@@ -91,6 +91,7 @@ export function ListContactsPage({ id }: { id: string }) {
         <Button size="sm" onClick={() => navigate(`/calls?new=1&list=${id}`)}><PhoneCall className="size-4" /> Call</Button>
         <Button size="sm" onClick={() => navigate(`/campaigns/new?channel=voice&list=${id}`)}><PhoneCall className="size-4" /> Auto call</Button>
         <Button size="sm" onClick={() => navigate(`/campaigns/new?channel=whatsapp&list=${id}`)}><MessageCircle className="size-4" /> WhatsApp</Button>
+        <Button size="sm" onClick={() => navigate(`/campaigns/new?channel=sms&list=${id}`)}><MessageSquareText className="size-4" /> SMS</Button>
         <Button size="sm" onClick={() => navigate(`/campaigns/new?channel=email&list=${id}`)}><Mail className="size-4" /> Email</Button>
         <Button size="sm" variant="primary" onClick={() => setAdding(true)}><UserPlus className="size-4" /> Add contacts</Button></div>}>
       {error && <p className="text-rose-600">{(error as Error).message}</p>}

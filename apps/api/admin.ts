@@ -64,7 +64,8 @@ on('GET', '/api/admin/overview', async ({ ctx }) => {
         (SELECT COALESCE(SUM(delta) FILTER (WHERE delta > 0), 0) FROM credit_ledger)::int AS credits_issued,
         (SELECT COALESCE(-SUM(delta) FILTER (WHERE delta < 0), 0) FROM credit_ledger)::int AS credits_used,
         (SELECT COALESCE(SUM(amount_bdt), 0) FROM payments WHERE status = 'paid')::float AS revenue_bdt,
-        (SELECT count(*) FROM workspace_settings WHERE wa_phone_number_id IS NOT NULL AND wa_token_enc IS NOT NULL)::int AS whatsapp_connected`),
+        (SELECT count(*) FROM workspace_settings WHERE wa_phone_number_id IS NOT NULL AND wa_token_enc IS NOT NULL)::int AS whatsapp_connected,
+        (SELECT count(*) FROM workspace_settings WHERE sms_api_key_enc IS NOT NULL AND sms_sender_id IS NOT NULL)::int AS sms_connected`),
     q(`SELECT p.tran_id, p.pack, p.amount_bdt::float AS amount_bdt, p.credits, p.status, p.created_at, w.name AS workspace FROM payments p JOIN workspaces w ON w.id = p.workspace_id ORDER BY p.created_at DESC LIMIT 5`),
     q(`SELECT admin_email, action, target, created_at FROM platform_audit ORDER BY id DESC LIMIT 5`),
   ]);
@@ -94,8 +95,8 @@ on('GET', '/api/admin/workspaces/:id', async ({ m, ctx }) => {
     q(`SELECT l.id, l.delta, l.reason, l.ref, l.created_at, u.name AS by FROM credit_ledger l LEFT JOIN users u ON u.id = l.user_id WHERE l.workspace_id = $1 ORDER BY l.id DESC LIMIT 100`, [w.id]),
     q(`SELECT id, name, channel, status, recipients, credits, created_at FROM campaigns WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 20`, [w.id]),
     q(`SELECT tran_id, pack, amount_bdt::float AS amount_bdt, credits, status, provider, created_at, paid_at FROM payments WHERE workspace_id = $1 ORDER BY created_at DESC LIMIT 20`, [w.id]),
-    one<{ wa_phone_number_id: string | null; wa_waba_id: string | null; has_token: boolean; sender_email: string | null; daily_email_cap: number }>(
-      `SELECT wa_phone_number_id, wa_waba_id, (wa_token_enc IS NOT NULL) AS has_token, sender_email, daily_email_cap FROM workspace_settings WHERE workspace_id = $1`, [w.id]),
+    one<{ wa_phone_number_id: string | null; wa_waba_id: string | null; has_token: boolean; sender_email: string | null; daily_email_cap: number; sms_sender_id: string | null; has_sms_key: boolean }>(
+      `SELECT wa_phone_number_id, wa_waba_id, (wa_token_enc IS NOT NULL) AS has_token, sender_email, daily_email_cap, sms_sender_id, (sms_api_key_enc IS NOT NULL) AS has_sms_key FROM workspace_settings WHERE workspace_id = $1`, [w.id]),
     dataCounts(w.id),
   ]);
   return { ...w, balance: await balanceOf(w.id), members, ledger, campaigns, payments, settings: settings ?? null, data };
@@ -190,6 +191,14 @@ on('POST', '/api/admin/workspaces/:id/disconnect-whatsapp', async ({ m, ctx }) =
   const w = await getWorkspace(uuid(m[1]));
   await q(`UPDATE workspace_settings SET wa_phone_number_id = NULL, wa_waba_id = NULL, wa_token_enc = NULL, wa_app_secret_enc = NULL WHERE workspace_id = $1`, [w.id]);
   await audit(ctx, 'workspace.disconnect_whatsapp', { workspaceId: w.id, target: w.name });
+  return { ok: true };
+});
+
+on('POST', '/api/admin/workspaces/:id/disconnect-sms', async ({ m, ctx }) => {
+  needPlatform(ctx);
+  const w = await getWorkspace(uuid(m[1]));
+  await q(`UPDATE workspace_settings SET sms_api_key_enc = NULL, sms_sender_id = NULL, updated_at = now() WHERE workspace_id = $1`, [w.id]);
+  await audit(ctx, 'workspace.disconnect_sms', { workspaceId: w.id, target: w.name });
   return { ok: true };
 });
 

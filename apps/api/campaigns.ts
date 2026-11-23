@@ -1,5 +1,6 @@
 /**
- * Campaigns (email, WhatsApp and automated voice calls, see voice.ts), sending settings, suppression list and unsubscribe.
+ * Campaigns (email, WhatsApp, SMS through each workspace's own BulkSMSBD account (sms.ts) and automated voice calls,
+ * see voice.ts), sending settings, suppression list and unsubscribe.
  *
  * Rules built in (not optional):
  *  - email goes to business addresses found in public sources or to the workspace's own contacts (typed in or imported,
@@ -8,6 +9,8 @@
  *  - the workspace suppression list is checked when the audience is built AND again right before each send;
  *  - WhatsApp campaigns reach every Bangladeshi mobile in the audience (no recorded opt-in needed; anyone who replies STOP is
  *    suppressed), and only with Meta-approved templates;
+ *  - SMS campaigns reach every Bangladeshi mobile in the audience, always end with the workspace's opt-out line, and pause
+ *    by themselves when BulkSMSBD refuses the account (balance, sender ID, IP whitelist) instead of failing every number;
  *  - a daily cap per workspace (default 200 emails) keeps new senders out of spam folders;
  *  - 1 credit per recipient (VOICE_CREDITS_PER_CALL for voice calls), charged at launch; nothing is sent from drafts.
  */
@@ -19,9 +22,10 @@ import { sendMail, MAIL_MODE } from './mailer.js';
 import { sign, verify } from './secrets.js';
 import { WA_TEST_TEMPLATES, listWaTemplates, normalizeWaPhone, readWaHeader, sendWaTemplate, waConfig, type WaHeader } from './whatsapp.js';
 import { cleanContacts, isBizId, type Contact } from './contacts.js';
+import { SMS_MAX_BODY, SmsError, sendSms, smsConfig, smsText } from './sms.js';
 import { INTRO, OUTRO, VOICES, VOICE_CREDITS_PER_CALL, clipName, describe, normalizeBdPhone, phoneForms, processVoice, testCall, ttsMode, voiceMode, type Part } from './voice.js';
 
-export type Channel = 'email' | 'whatsapp' | 'voice';
+export type Channel = 'email' | 'whatsapp' | 'voice' | 'sms';
 const creditsPer = (ch: Channel) => (ch === 'voice' ? VOICE_CREDITS_PER_CALL : 1);
 /** What is played on an automated call: who is calling, the message (text or the workspace's own recording), how to answer / opt out. */
 const speech = (sender: string, body: string, merge: Record<string, string>, clip: { id: string; name: string } | null): Part[] =>
@@ -70,7 +74,7 @@ async function audience(ws: string, channel: Channel, listId: string | null, que
   const out: Audience = { eligible: [], excluded: { no_address: 0, suppressed: 0, no_consent: 0, duplicate: 0 } };
   const seen = new Set<string>();
   for (const r of rows) {
-    const addr = channel === 'email' ? (r.email && r.email_status !== 'invalid' ? r.email.trim().toLowerCase() : null) : channel === 'voice' ? normalizeBdPhone(r.phone) : normalizeWaPhone(r.phone);
+    const addr = channel === 'email' ? (r.email && r.email_status !== 'invalid' ? r.email.trim().toLowerCase() : null) : channel === 'voice' ? normalizeBdPhone(r.phone) : normalizeWaPhone(r.phone); // WhatsApp and SMS: BD mobiles only
     if (!addr) { out.excluded.no_address++; continue; }
     if (seen.has(addr)) { out.excluded.duplicate++; continue; }
     seen.add(addr);
@@ -109,6 +113,8 @@ function senderProblem(s: Settings): string | null {
 }
 
 const SUSPENDED = 'This workspace has been suspended. Contact support to send campaigns again.';
+/** The worker stops a campaign by itself (e.g. the BulkSMSBD balance ran out); an admin resumes it after fixing the cause. */
+const autoPause = (id: string, reason: string) => q(`UPDATE campaigns SET status = 'paused', pause_reason = $2 WHERE id = $1 AND status = 'sending'`, [id, reason.slice(0, 300)]);
 
 // ------------------------------------------------------------------ worker step (called by workers.ts)
 export async function processCampaigns(): Promise<void> {
@@ -123,6 +129,8 @@ export async function processCampaigns(): Promise<void> {
       if (r === 'done') await q(`UPDATE campaigns SET status = 'sent', finished_at = now() WHERE id = $1 AND status = 'sending'`, [c.id]);
       continue;
     }
+    const sms = c.channel === 'sms' ? await smsConfig(c.workspace_id) : null;
+    if (sms?.mode === 'disabled') { await autoPause(c.id, 'SMS is not connected: add your BulkSMSBD API key and sender ID in Settings → Sending, then resume.'); continue; }
     let budget = BATCH_PER_TICK;
     if (c.channel === 'email') {
       const sentToday = (await one<{ n: number }>(`SELECT COUNT(*)::int n FROM email_log WHERE workspace_id = $1 AND kind = 'campaign' AND created_at >= date_trunc('day', now() AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka'`, [c.workspace_id]))?.n ?? 0;
@@ -145,6 +153,10 @@ export async function processCampaigns(): Promise<void> {
         if (c.channel === 'email') {
           const m = await composeEmail(c.workspace_id, c, r.address, r.merge);
           providerId = (await sendMail({ workspaceId: c.workspace_id, kind: 'campaign', to: r.address, ...m })).id;
+        } else if (c.channel === 'sms') {
+          const sent = await sendSms(c.workspace_id, r.address, smsText(render(c.body, r.merge), sms!.optOut));
+          if (sent.mode === 'test') { await q(`UPDATE campaign_recipients SET status = 'skipped', reason = 'test mode: not sent (connect BulkSMSBD in Settings → Sending)', sent_at = now(), updated_at = now() WHERE id = $1`, [r.id]); continue; }
+          providerId = sent.id;
         } else {
           const optedOut = await one(`SELECT 1 FROM consents k WHERE workspace_id = $1 AND channel = 'whatsapp' AND address = $2 AND revoked_at IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM consents n WHERE n.workspace_id = k.workspace_id AND n.channel = 'whatsapp' AND n.address = k.address AND n.revoked_at IS NULL)`, [c.workspace_id, r.address]);
@@ -154,6 +166,8 @@ export async function processCampaigns(): Promise<void> {
         }
         await q(`UPDATE campaign_recipients SET status = 'sent', provider_id = $2, sent_at = now(), updated_at = now() WHERE id = $1`, [r.id, providerId]);
       } catch (e) {
+        // account-level SMS errors would fail every remaining number the same way: keep them queued and pause instead
+        if (e instanceof SmsError && e.account) { await autoPause(c.id, `${e.message} Fix it, then resume the campaign.`); break; }
         await q(`UPDATE campaign_recipients SET status = 'failed', reason = $2, updated_at = now() WHERE id = $1`, [r.id, (e instanceof Error ? e.message : String(e)).slice(0, 300)]);
       }
     }
@@ -164,7 +178,8 @@ export async function processCampaigns(): Promise<void> {
 on('GET', '/api/settings/sending', async ({ ctx }) => {
   need(ctx);
   const wa = await waConfig(ctx.workspaceId);
-  return { ...(await settings(ctx.workspaceId)), mail_mode: MAIL_MODE, whatsapp: { mode: wa.mode, phone_number_id: wa.phoneNumberId, waba_id: wa.wabaId, verify_token: wa.verifyToken,
+  const sms = await smsConfig(ctx.workspaceId);
+  return { ...(await settings(ctx.workspaceId)), mail_mode: MAIL_MODE, sms: { mode: sms.mode, sender_id: sms.senderId, opt_out: sms.optOut, has_key: sms.hasKey }, whatsapp: { mode: wa.mode, phone_number_id: wa.phoneNumberId, waba_id: wa.wabaId, verify_token: wa.verifyToken,
     webhook_url: `${PUBLIC_URL()}/api/whatsapp/webhook`, has_token: wa.hasToken, has_app_secret: wa.hasAppSecret } };
 });
 on('PUT', '/api/settings/sending', async ({ req, ctx }) => {
@@ -208,7 +223,7 @@ on('GET', '/api/outbox', async ({ ctx }) => {
 // ------------------------------------------------------------------ routes: campaigns
 const CAMPAIGN_COLS = `c.id, c.channel, c.name, c.status, c.audience_list, c.audience_query, jsonb_array_length(c.audience_contacts)::int AS contacts_n, c.subject, c.body, c.wa_template, c.wa_language, c.wa_params, c.wa_header, c.voice_name, c.voice_clip,
   (SELECT vc.name FROM voice_clips vc WHERE vc.workspace_id = c.workspace_id AND vc.id = c.voice_clip) AS voice_clip_name,
-  c.send_at, c.created_at, c.launched_at, c.finished_at, c.recipients, c.credits, l.name AS list_name, u.name AS created_by_name`;
+  c.send_at, c.created_at, c.launched_at, c.finished_at, c.recipients, c.credits, c.pause_reason, l.name AS list_name, u.name AS created_by_name`;
 async function getCampaign(id: string, ws: string) {
   const c = await one<Record<string, unknown> & { status: string; channel: Channel; audience_list: string | null; audience_query: string | null; audience_contacts: Contact[]; subject: string; body: string; wa_template: string | null; voice_name: string | null; voice_clip: string | null; voice_clip_name: string | null }>(
     `SELECT ${CAMPAIGN_COLS}, c.audience_contacts FROM campaigns c LEFT JOIN lists l ON l.id = c.audience_list LEFT JOIN users u ON u.id = c.created_by WHERE c.id = $1 AND c.workspace_id = $2`, [id, ws]);
@@ -220,7 +235,7 @@ async function stats(id: string) {
   return Object.fromEntries(rows.map((r) => [r.status, r.n]));
 }
 function readDraft(b: Record<string, unknown>) {
-  const channel: Channel = b.channel === 'whatsapp' || b.channel === 'voice' ? b.channel : 'email';
+  const channel: Channel = b.channel === 'whatsapp' || b.channel === 'voice' || b.channel === 'sms' ? b.channel : 'email';
   return {
     channel, name: str(b.name, 120), audience_list: str(b.audience_list, 40) || null, audience_query: typeof b.audience_query === 'string' ? b.audience_query.slice(0, 4000) : null,
     subject: str(b.subject, 200), body: typeof b.body === 'string' ? b.body.slice(0, 20000) : '',
@@ -276,6 +291,7 @@ async function preview(c: Awaited<ReturnType<typeof getCampaign>>, ws: string) {
   let rendered: { subject?: string; text: string } | null = null;
   if (sample && c.channel === 'email') { const e = await composeEmail(ws, { id: String(c.id), subject: c.subject, body: c.body }, sample.address, sample.merge); rendered = { subject: e.subject, text: e.text }; }
   if (sample && c.channel === 'whatsapp') rendered = { text: `Template "${c.wa_template}" with: ${((c.wa_params as string[] | null) ?? []).map((p) => render(p, sample.merge)).join(' | ')}${c.wa_header ? ` + ${String((c.wa_header as WaHeader).format).toLowerCase()} header` : ''}` };
+  if (sample && c.channel === 'sms') rendered = { text: smsText(render(c.body, sample.merge), (await smsConfig(ws)).optOut) };
   if (sample && c.channel === 'voice') rendered = { text: describe(speech((await settings(ws)).sender_name ?? '', c.body, sample.merge, (c.voice_clip ? { id: c.voice_clip, name: c.voice_clip_name ?? 'own recording' } : null))) };
   return { eligible: a.eligible.length, excluded: a.excluded, credits: a.eligible.length * creditsPer(c.channel), balance: await balance(ws), sample: rendered, audience: a };
 }
@@ -295,6 +311,16 @@ on('POST', '/api/campaigns/:id/test', async ({ req, m, ctx }) => {
     if (!to) throw new HttpError(400, 'Enter a Bangladeshi phone number to call, e.g. 01712345678.');
     await testCall(to, speech(s.sender_name, c.body, { name: 'Sample Business', category: '', area: 'Mirpur', district: 'Dhaka' }, (c.voice_clip ? { id: c.voice_clip, name: c.voice_clip_name ?? 'own recording' } : null)), c.voice_name ?? VOICES[0]!.id);
     return { ok: true, to, mode: 'live' };
+  }
+  if (c.channel === 'sms') {
+    const to = normalizeWaPhone(str((await body(req)).phone, 30));
+    if (!to) throw new HttpError(400, 'Enter a Bangladeshi mobile number, e.g. 01712345678.');
+    if (!str(c.body)) throw new HttpError(400, 'Write the message first.');
+    const merge = { name: 'Sample Business', category: '', area: 'Mirpur', district: 'Dhaka' };
+    try {
+      const r = await sendSms(ctx.workspaceId, to, smsText(render(c.body, merge), (await smsConfig(ctx.workspaceId)).optOut));
+      return { ok: true, to, mode: r.mode };
+    } catch (e) { throw new HttpError(e instanceof SmsError ? 400 : 502, (e as Error).message); }
   }
   if (c.channel !== 'email') throw new HttpError(400, 'Test sends are for email campaigns (WhatsApp: message yourself from the Inbox).');
   const problem = senderProblem(await settings(ctx.workspaceId));
@@ -317,6 +343,12 @@ on('POST', '/api/campaigns/:id/launch', async ({ req, m, ctx }) => {
   } else if (c.channel === 'voice') {
     if (!(await settings(ctx.workspaceId)).sender_name) throw new HttpError(400, 'Set a sender name in Settings → Sending first (it is spoken at the start of every call).');
     if (!c.voice_clip && !str(c.body)) throw new HttpError(400, 'Write the message to speak, or choose one of your recordings.');
+  } else if (c.channel === 'sms') {
+    const sms = await smsConfig(ctx.workspaceId);
+    if (sms.mode === 'disabled') throw new HttpError(400, 'Connect your BulkSMSBD account in Settings → Sending first.');
+    if (!sms.optOut?.trim()) throw new HttpError(400, 'Add an opt-out line in Settings → Sending → SMS first (it ends every campaign SMS).');
+    if (!str(c.body)) throw new HttpError(400, 'Write the message first.');
+    if (c.body.length > SMS_MAX_BODY) throw new HttpError(400, `The message is too long: keep it under ${SMS_MAX_BODY} characters.`);
   } else {
     if (!c.wa_template) throw new HttpError(400, 'Choose an approved WhatsApp template first.');
     if ((await waConfig(ctx.workspaceId)).mode === 'disabled') throw new HttpError(400, 'Connect WhatsApp in Settings → Sending first.');
@@ -330,7 +362,7 @@ on('POST', '/api/campaigns/:id/launch', async ({ req, m, ctx }) => {
     if (info && ((c.wa_params as string[] | null) ?? []).length !== info.params) throw new HttpError(400, `Template "${info.name}" takes ${info.params} variable(s). Re-select the template to refill them.`);
   }
   const pv = await preview(c, ctx.workspaceId);
-  if (!pv.eligible) throw new HttpError(400, c.channel === 'whatsapp' ? 'No recipient has a Bangladeshi mobile number for WhatsApp (or all opted out).' : c.channel === 'voice' ? 'No recipient has a usable Bangladeshi phone number.' : 'No recipient has a usable email address.');
+  if (!pv.eligible) throw new HttpError(400, c.channel === 'sms' ? 'No recipient has a Bangladeshi mobile number for SMS.' : c.channel === 'whatsapp' ? 'No recipient has a Bangladeshi mobile number for WhatsApp (or all opted out).' : c.channel === 'voice' ? 'No recipient has a usable Bangladeshi phone number.' : 'No recipient has a usable email address.');
   const sendAt = typeof b.send_at === 'string' && !Number.isNaN(Date.parse(b.send_at)) ? new Date(b.send_at) : null;
   await tx(async (t) => {
     await t.query(`SELECT id FROM workspaces WHERE id = $1 FOR UPDATE`, [ctx.workspaceId]);
@@ -351,7 +383,7 @@ for (const [action, from, to] of [['pause', ['sending', 'scheduled'], 'paused'],
     if (action === 'resume' && ctx.workspaceSuspended) throw new HttpError(403, SUSPENDED);
     const c = await getCampaign(m[1]!, ctx.workspaceId);
     if (!(from as readonly string[]).includes(c.status)) throw new HttpError(409, `Cannot ${action} a ${c.status} campaign.`);
-    await q(`UPDATE campaigns SET status = $2${to === 'cancelled' ? ', finished_at = now()' : ''} WHERE id = $1`, [c.id, to]);
+    await q(`UPDATE campaigns SET status = $2, pause_reason = NULL${to === 'cancelled' ? ', finished_at = now()' : ''} WHERE id = $1`, [c.id, to]);
     if (to === 'cancelled') {
       // credits for recipients that were never contacted go back to the workspace
       const n = (await one<{ n: number }>(`WITH s AS (UPDATE campaign_recipients SET status = 'skipped', reason = 'campaign cancelled', updated_at = now() WHERE campaign_id = $1 AND status = 'queued' RETURNING 1) SELECT COUNT(*)::int n FROM s`, [c.id]))?.n ?? 0;
@@ -363,7 +395,8 @@ for (const [action, from, to] of [['pause', ['sending', 'scheduled'], 'paused'],
 on('GET', '/api/campaigns/meta/fields', async ({ ctx }) => {
   need(ctx);
   const wa = await waConfig(ctx.workspaceId);
-  return { merge_fields: MERGE_FIELDS, mail_mode: MAIL_MODE, wa_mode: wa.mode, can_launch: atLeast(ctx, 'admin'), wa_test_templates: wa.mode === 'test' ? WA_TEST_TEMPLATES : [],
+  const sms = await smsConfig(ctx.workspaceId);
+  return { merge_fields: MERGE_FIELDS, mail_mode: MAIL_MODE, wa_mode: wa.mode, sms: { mode: sms.mode, opt_out: sms.optOut, max_body: SMS_MAX_BODY }, can_launch: atLeast(ctx, 'admin'), wa_test_templates: wa.mode === 'test' ? WA_TEST_TEMPLATES : [],
     voice: { mode: voiceMode(), tts: ttsMode(), voices: VOICES, credits_per_call: VOICE_CREDITS_PER_CALL, intro: INTRO((await settings(ctx.workspaceId)).sender_name ?? '…'), outro: OUTRO } };
 });
 

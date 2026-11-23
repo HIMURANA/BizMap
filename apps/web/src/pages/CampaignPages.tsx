@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Mail, MessageCircle, Plus, Send, Eye, Rocket, Pause, Play, XCircle, Trash2, AlertTriangle, Inbox as InboxIcon, ArrowLeft, ShieldCheck, UserPlus, PhoneCall, Volume2, Mic, Upload } from 'lucide-react';
+import { Mail, MessageCircle, Plus, Send, Eye, Rocket, Pause, Play, XCircle, Trash2, AlertTriangle, Inbox as InboxIcon, ArrowLeft, ShieldCheck, UserPlus, PhoneCall, Volume2, Mic, Upload, MessageSquareText } from 'lucide-react';
 import { MAX_SECONDS, startRecording, toPhoneWav } from '../lib/voice';
 import { api } from '../lib/api';
-import { FREE_MAIL_WARNING, isFreeMailbox, out, STATUS_TONE, type Campaign, type CampaignChannel, type Preview } from '../lib/outreach';
+import { FREE_MAIL_WARNING, isFreeMailbox, out, smsParts, STATUS_TONE, type Campaign, type CampaignChannel, type Preview } from '../lib/outreach';
 import { empty, reachable, type Channel, type Contact } from '../lib/contacts';
 import { Link, navigate, useLocation } from '../lib/router';
 import { ContactImport } from '../components/ContactImport';
@@ -43,9 +43,10 @@ export function TestModeBanner({ what }: { what: string }) {
 }
 
 const ChannelIcon = ({ c, className }: { c: string; className?: string }) => (c === 'whatsapp' ? <MessageCircle className={cx('size-4 text-emerald-600', className)} />
-  : c === 'voice' ? <PhoneCall className={cx('size-4 text-violet-600', className)} /> : <Mail className={cx('size-4 text-brand-600', className)} />);
-/** Contact-import channel: voice calls take any Bangladeshi phone number. */
-const importChannel = (c: CampaignChannel): Channel => (c === 'voice' ? 'phone' : c);
+  : c === 'voice' ? <PhoneCall className={cx('size-4 text-violet-600', className)} /> : c === 'sms' ? <MessageSquareText className={cx('size-4 text-sky-600', className)} /> : <Mail className={cx('size-4 text-brand-600', className)} />);
+/** Contact-import channel: voice calls take any Bangladeshi phone number, SMS (like WhatsApp) only BD mobiles. */
+const importChannel = (c: CampaignChannel): Channel => (c === 'voice' ? 'phone' : c === 'sms' ? 'whatsapp' : c);
+const CHANNEL_NAME: Record<CampaignChannel, string> = { email: 'email', whatsapp: 'WhatsApp', voice: 'auto-call', sms: 'SMS' };
 const VOICE_SAMPLE = 'আমরা {{area}} এলাকার ব্যবসার জন্য একটি বিশেষ অফার নিয়ে এসেছি। এই মাসে অর্ডার করলে পাচ্ছেন দশ শতাংশ ছাড়।';
 
 // ------------------------------------------------------------------ list
@@ -56,8 +57,8 @@ export function CampaignsPage() {
   const { data, isLoading } = useQuery({ queryKey: ['campaigns'], queryFn: out.campaigns, refetchInterval: 10_000 });
   const meta = useQuery({ queryKey: ['campaign-meta'], queryFn: out.campaignMeta });
   return (
-    <Page title="Campaigns" subtitle="Email, WhatsApp and automated voice-call campaigns to your lists, saved views and contacts."
-      actions={<div className="flex flex-wrap gap-2"><Button onClick={() => navigate('/campaigns/new?channel=voice')}><PhoneCall className="size-4" />Auto call</Button><Button onClick={() => navigate('/campaigns/new?channel=whatsapp')}><MessageCircle className="size-4" />WhatsApp</Button><Button variant="primary" onClick={() => navigate('/campaigns/new?channel=email')}><Plus className="size-4" />Email campaign</Button></div>}>
+    <Page title="Campaigns" subtitle="Email, WhatsApp, SMS and automated voice-call campaigns to your lists, saved views and contacts."
+      actions={<div className="flex flex-wrap gap-2"><Button onClick={() => navigate('/campaigns/new?channel=voice')}><PhoneCall className="size-4" />Auto call</Button><Button onClick={() => navigate('/campaigns/new?channel=sms')}><MessageSquareText className="size-4" />SMS</Button><Button onClick={() => navigate('/campaigns/new?channel=whatsapp')}><MessageCircle className="size-4" />WhatsApp</Button><Button variant="primary" onClick={() => navigate('/campaigns/new?channel=email')}><Plus className="size-4" />Email campaign</Button></div>}>
       {meta.data?.mail_mode === 'test' && <TestModeBanner what="emails are captured in the Outbox instead of being sent. Add SMTP_URL to .env to send for real." />}
       <div className="mb-4 flex gap-1 border-b border-slate-200 dark:border-slate-800">
         {[['campaigns', 'Campaigns'], ['templates', 'WhatsApp templates'], ['outbox', 'Outbox']].map(([k, l]) => (
@@ -129,10 +130,11 @@ const fromCampaign = (c: Campaign): Draft => ({
 export function CampaignNew() {
   const { search } = useLocation();
   const p = new URLSearchParams(search);
-  const channel: CampaignChannel = p.get('channel') === 'whatsapp' ? 'whatsapp' : p.get('channel') === 'voice' ? 'voice' : 'email';
+  const raw = p.get('channel');
+  const channel: CampaignChannel = raw === 'whatsapp' || raw === 'voice' || raw === 'sms' ? raw : 'email';
   const initial: Draft = { channel, voice_name: '', voice_clip: '', name: '', audience: p.get('list') ? `list:${p.get('list')}` : p.get('query') !== null ? `query:${p.get('query')}` : '',
     subject: '', body: channel === 'email' ? 'Dear {{name}},\n\n\n\nBest regards,' : channel === 'voice' ? VOICE_SAMPLE : '', wa_template: '', wa_language: 'en', wa_params: [], wa_header_url: '', contacts: [] };
-  return <Page title={`New ${channel === 'whatsapp' ? 'WhatsApp' : channel === 'voice' ? 'auto-call' : 'email'} campaign`} back="/campaigns"><Editor initial={initial} /></Page>;
+  return <Page title={`New ${CHANNEL_NAME[channel]} campaign`} back="/campaigns"><Editor initial={initial} /></Page>;
 }
 
 export function CampaignDetail({ id }: { id: string }) {
@@ -174,13 +176,14 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
   const test = useMutation({ mutationFn: async () => { const i = await save.mutateAsync(); return out.testSend(i); } });
   const [testPhone, setTestPhone] = useState('');
   const testCall = useMutation({ mutationFn: async () => { const i = await save.mutateAsync(); return out.testCall(i, testPhone); } });
+  const testSms = useMutation({ mutationFn: async () => { const i = await save.mutateAsync(); return out.testSms(i, testPhone); } });
   const launch = useMutation({
     mutationFn: async () => { const i = await save.mutateAsync(); await out.launch(i, sendAt ? new Date(sendAt).toISOString() : undefined); return i; },
     onSuccess: (i) => { qc.invalidateQueries({ queryKey: ['campaigns'] }); qc.invalidateQueries({ queryKey: ['campaign', i] }); qc.invalidateQueries({ queryKey: ['meta'] }); },
   });
   const del = useMutation({ mutationFn: () => out.deleteCampaign(savedId!), onSuccess: () => { qc.invalidateQueries({ queryKey: ['campaigns'] }); navigate('/campaigns'); } });
   const insert = (f: string) => set({ body: `${d.body}{{${f}}}` });
-  const err = (save.error ?? pv.error ?? test.error ?? testCall.error ?? launch.error ?? del.error) as Error | null;
+  const err = (save.error ?? pv.error ?? test.error ?? testCall.error ?? testSms.error ?? launch.error ?? del.error) as Error | null;
   const queryOption = d.audience.startsWith('query:') && !views.data?.some((v) => `query:${v.query}` === d.audience);
 
   return (
@@ -188,6 +191,8 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
       <div className="space-y-5">
         {d.channel === 'whatsapp' && meta.data?.wa_mode === 'test' && <TestModeBanner what="WhatsApp is not connected, so messages are stored as sent and nothing reaches Meta. Connect a number in Settings → Sending." />}
         {d.channel === 'email' && isFreeMailbox(sending.data?.sender_email) && <WarnBanner>Your sender address is {sending.data?.sender_email}. {FREE_MAIL_WARNING} Change it in Settings → Sending.</WarnBanner>}
+        {d.channel === 'sms' && meta.data?.sms.mode === 'test' && <TestModeBanner what="BulkSMSBD is not connected, so nothing is sent (recipients are marked “skipped”). Add your API key and sender ID in Settings → Sending." />}
+        {d.channel === 'sms' && meta.data?.sms.mode === 'disabled' && <WarnBanner>BulkSMSBD is not connected. Add your API key and sender ID in Settings → Sending before launching.</WarnBanner>}
         {d.channel === 'voice' && meta.data?.voice.mode === 'test' && <TestModeBanner what="no calling provider is set up, so nobody is dialled. Add TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM to .env (and a public APP_URL) to place real calls." />}
         <section className={cx(card, 'space-y-4 p-5')}>
           <label className="block space-y-1.5"><span className="text-sm font-medium">Campaign name (internal)</span>
@@ -199,11 +204,11 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
               <optgroup label="Lists">{lists.data?.map((l) => <option key={l.id} value={`list:${l.id}`}>{l.name} ({l.n.toLocaleString()} businesses{l.contacts ? `, ${l.contacts.toLocaleString()} contacts` : ''})</option>)}</optgroup>
               <optgroup label="Saved views">{views.data?.map((v) => <option key={v.id} value={`query:${v.query}`}>{v.name}</option>)}</optgroup>
             </select>
-            <span className="block text-xs text-slate-500">{d.channel === 'email' ? 'Only recipients with a valid email address are included.' : d.channel === 'voice' ? 'Every recipient with a Bangladeshi phone number (mobile or landline) is called once, inside your calling hours.' : 'Every recipient with a Bangladeshi mobile number is included; anyone who replies STOP is not messaged again.'} Your do-not-contact list is always excluded.</span>
+            <span className="block text-xs text-slate-500">{d.channel === 'email' ? 'Only recipients with a valid email address are included.' : d.channel === 'voice' ? 'Every recipient with a Bangladeshi phone number (mobile or landline) is called once, inside your calling hours.' : d.channel === 'sms' ? 'Every recipient with a Bangladeshi mobile number gets one SMS from your BulkSMSBD sender ID.' : 'Every recipient with a Bangladeshi mobile number is included; anyone who replies STOP is not messaged again.'} Your do-not-contact list is always excluded.</span>
           </label>
           <div className="space-y-2 border-t border-slate-100 pt-4 dark:border-slate-800">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="mr-auto"><div className="text-sm font-medium">{d.channel === 'whatsapp' ? 'WhatsApp numbers' : d.channel === 'voice' ? 'Phone numbers' : 'Email addresses'} added by hand</div>
+              <div className="mr-auto"><div className="text-sm font-medium">{d.channel === 'whatsapp' ? 'WhatsApp numbers' : d.channel === 'sms' ? 'Mobile numbers' : d.channel === 'voice' ? 'Phone numbers' : 'Email addresses'} added by hand</div>
                 <div className="text-xs text-slate-500">Type them in or import an Excel/CSV file. Used together with the list above, or on their own.</div></div>
               {d.contacts.length > 0 && <Button size="sm" variant="ghost" onClick={() => set({ contacts: [] })}><Trash2 className="size-3.5" />Clear</Button>}
               <Button size="sm" onClick={() => setAdding(true)}><UserPlus className="size-3.5" />{d.contacts.length ? 'Add more' : 'Add recipients'}</Button>
@@ -223,7 +228,7 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
         </section>
         <AddRecipientsDialog open={adding} onClose={() => setAdding(false)} channel={d.channel} onAdd={(cs) => set({ contacts: [...d.contacts, ...cs] })} />
 
-        {d.channel === 'voice' ? <VoiceSection d={d} set={set} /> : d.channel === 'email' ? (
+        {d.channel === 'voice' ? <VoiceSection d={d} set={set} /> : d.channel === 'sms' ? <SmsSection d={d} set={set} /> : d.channel === 'email' ? (
           <section className={cx(card, 'space-y-4 p-5')}>
             <label className="block space-y-1.5"><span className="text-sm font-medium">Subject</span>
               <input value={d.subject} onChange={(e) => set({ subject: e.target.value })} placeholder="e.g. A faster way to restock, {{name}}" className={input} /></label>
@@ -276,6 +281,13 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
             </form>
           )}
           {testCall.data && <p className="text-xs text-emerald-600">Calling {testCall.data.to}… answer to hear the message.</p>}
+          {d.channel === 'sms' && (
+            <form className="flex gap-1.5" onSubmit={(e) => { e.preventDefault(); testSms.mutate(); }}>
+              <input value={testPhone} onChange={(e) => setTestPhone(e.target.value)} placeholder="Your mobile, e.g. 017…" inputMode="tel" className={cx(input, 'h-8 text-xs')} />
+              <Button size="sm" type="submit" disabled={!d.name.trim() || !d.body.trim() || !testPhone.trim() || testSms.isPending}><Send className="size-3.5" />Text me</Button>
+            </form>
+          )}
+          {testSms.data && <p className="text-xs text-emerald-600">{testSms.data.mode === 'test' ? 'Test mode: nothing was sent.' : `Accepted by BulkSMSBD for ${testSms.data.to}.`}</p>}
           {err && <p className="text-sm text-rose-600">{err.message}</p>}
           {savedId && <button className="text-xs text-slate-400 hover:text-rose-600" onClick={() => confirmAction('This draft is deleted. Nothing was sent.', () => del.mutateAsync(), { title: 'Delete this draft?', confirmLabel: 'Delete', success: 'Draft deleted' })}><Trash2 className="mr-1 inline size-3" />Delete draft</button>}
         </section>
@@ -283,7 +295,7 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
           <section className={cx(card, 'space-y-3 p-5 text-sm')}>
             <div className="text-2xl font-semibold tabular-nums">{preview.eligible.toLocaleString()} <span className="text-sm font-normal text-slate-500">recipients</span></div>
             <ul className="space-y-0.5 text-xs text-slate-500">
-              {preview.excluded.no_address > 0 && <li>{preview.excluded.no_address.toLocaleString()} without {d.channel === 'email' ? 'email' : d.channel === 'voice' ? 'a Bangladeshi phone number' : 'a mobile number'}</li>}
+              {preview.excluded.no_address > 0 && <li>{preview.excluded.no_address.toLocaleString()} without {d.channel === 'email' ? 'email' : d.channel === 'voice' ? 'a Bangladeshi phone number' : 'a Bangladeshi mobile number'}</li>}
               {preview.excluded.no_consent > 0 && <li>{preview.excluded.no_consent.toLocaleString()} opted out</li>}
               {preview.excluded.suppressed > 0 && <li>{preview.excluded.suppressed.toLocaleString()} on your do-not-contact list</li>}
               {preview.excluded.duplicate > 0 && <li>{preview.excluded.duplicate.toLocaleString()} duplicate addresses</li>}
@@ -303,6 +315,34 @@ function Editor({ initial, id }: { initial: Draft; id?: string }) {
         )}
       </aside>
     </div>
+  );
+}
+
+/** The text of an SMS campaign, with merge fields, the workspace's opt-out line and a live SMS-part counter. */
+function SmsSection({ d, set }: { d: Draft; set: (p: Partial<Draft>) => void }) {
+  const meta = useQuery({ queryKey: ['campaign-meta'], queryFn: out.campaignMeta });
+  const sms = meta.data?.sms;
+  const optOut = sms?.opt_out?.trim() ?? '';
+  // merge fields filled with a typical value so the count is close to what recipients get
+  const sample = { name: 'Rahim Pharmacy', category: 'Pharmacy', area: 'Mirpur', district: 'Dhaka' } as Record<string, string>;
+  const full = [d.body.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, k: string) => sample[k] ?? '').trim(), optOut].filter(Boolean).join('\n');
+  const p = smsParts(full);
+  const max = sms?.max_body ?? 1000;
+  return (
+    <section className={cx(card, 'space-y-4 p-5')}>
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-1.5"><span className="mr-auto text-sm font-medium">Message</span>
+          {(meta.data?.merge_fields ?? ['name', 'category', 'area', 'district']).map((f) => <button key={f} onClick={() => set({ body: `${d.body}{{${f}}}` })} className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-xs hover:bg-brand-50 dark:bg-slate-800">{`{{${f}}}`}</button>)}</div>
+        <textarea value={d.body} onChange={(e) => set({ body: e.target.value })} rows={6} maxLength={max} placeholder="e.g. {{name}}, this month 10% off on wholesale orders. Call 01XXXXXXXXX." className="w-full rounded-lg border border-slate-200 bg-white p-3 text-base dark:border-slate-700 dark:bg-slate-900" />
+        <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-slate-800/60">
+          {optOut ? <>Added at the end: <b>{optOut}</b></> : <span className="text-amber-700 dark:text-amber-300">No opt-out line yet: add one in Settings → Sending → SMS before launching.</span>}
+        </div>
+        <p className={cx('text-xs', p.parts > 3 ? 'text-amber-700 dark:text-amber-300' : 'text-slate-500')}>
+          ≈ {p.length} characters · <b>{p.parts}</b> SMS part{p.parts === 1 ? '' : 's'} per recipient ({p.unicode ? 'Unicode/Bangla: 70 per SMS, 67 when split' : '160 per SMS, 153 when split'}). BulkSMSBD charges every part; BizMap uses 1 credit per recipient.
+        </p>
+        <p className="flex gap-1.5 text-xs text-slate-500"><ShieldCheck className="size-3.5 shrink-0" />Sent from your own BulkSMSBD account and sender ID (Settings → Sending). Your do-not-contact list is checked again right before each SMS.</p>
+      </div>
+    </section>
   );
 }
 
@@ -447,7 +487,7 @@ function AddRecipientsDialog({ open, onClose, channel, onAdd }: { open: boolean;
   useEffect(() => { if (open) setContacts([]); }, [open]);
   const ready = contacts.filter((c) => reachable(c, importChannel(channel)));
   return (
-    <Modal open={open} onClose={onClose} wide title={channel === 'whatsapp' ? 'Add WhatsApp numbers' : channel === 'voice' ? 'Add phone numbers to call' : 'Add email addresses'}
+    <Modal open={open} onClose={onClose} wide title={channel === 'whatsapp' ? 'Add WhatsApp numbers' : channel === 'sms' ? 'Add mobile numbers for SMS' : channel === 'voice' ? 'Add phone numbers to call' : 'Add email addresses'}
       footer={<><Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={!ready.length} onClick={() => { onAdd(ready); onClose(); }}>Add {ready.length.toLocaleString()}</Button></>}>
       <div className="space-y-4">
@@ -482,6 +522,8 @@ function CampaignView({ c }: { c: Campaign }) {
         {c.status === 'paused' && <Button size="sm" onClick={() => act.mutate('resume')}><Play className="size-4" />Resume</Button>}
         {['sending', 'scheduled', 'paused'].includes(c.status) && <Button size="sm" variant="ghost" onClick={() => confirmAction('Messages not yet sent are dropped and their credits refunded.', () => act.mutateAsync('cancel'), { title: 'Cancel this campaign?', confirmLabel: 'Cancel campaign', success: 'Campaign cancelled' })}><XCircle className="size-4" />Cancel</Button>}</div>}>
       {act.error && <p className="mb-3 text-sm text-rose-600">{(act.error as Error).message}</p>}
+      {c.status === 'paused' && c.pause_reason && <WarnBanner><b>Paused automatically:</b> {c.pause_reason}</WarnBanner>}
+      {c.channel === 'sms' && <p className="mb-3 text-xs text-slate-500">BulkSMSBD sends no delivery reports: “sent” means BulkSMSBD accepted the SMS. Check delivery in your BulkSMSBD panel.</p>}
       <section className={cx(card, 'p-5')}>
         <div className="flex items-end justify-between"><div className="text-3xl font-semibold tabular-nums">{pct}%</div><div className="text-sm text-slate-500">{done.toLocaleString()} of {c.recipients.toLocaleString()} processed · {c.credits.toLocaleString()} credits</div></div>
         <div className="mt-3 flex h-2.5 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
